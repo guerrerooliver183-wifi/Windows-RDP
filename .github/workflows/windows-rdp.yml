@@ -271,7 +271,8 @@ jobs:
           $username = $env:RDP_USERNAME.Trim()
           $account = "$env:COMPUTERNAME\$username"
           $storeTaskName = 'ConfigureRDPMicrosoftStore'
-          $gitTaskName = 'ConfigureRDPGitIdentity'
+          $gitUserTaskName = 'ConfigureRDPGitUser'
+          $gitEmailTaskName = 'ConfigureRDPGitEmail'
 
           # Run Microsoft Store initialization directly as a scheduled task at RDP logon.
           # The task waits for Windows to finish initializing, then removes itself after completion.
@@ -290,28 +291,43 @@ jobs:
             -Execute "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" `
             -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand $storeEncodedCommand"
 
-          # Run Git configuration directly as a scheduled task at RDP logon.
-          # The task waits for Windows to finish initializing, always applies both values,
-          # then removes itself after the commands complete.
-          $gitScript = @"
+          # Set Git user.name directly as a scheduled task at RDP logon.
+          # The task waits for Windows to finish initializing, then removes itself.
+          $gitUserScript = @"
           Start-Sleep -Seconds 10
           try {
             git config --global user.name `"github-actions[bot]`"
-            if ($LASTEXITCODE -ne 0) { throw 'git user.name configuration failed.' }
-            git config --global user.email `"41898282+github-actions[bot]@users.noreply.github.com`"
-            if ($LASTEXITCODE -ne 0) { throw 'git user.email configuration failed.' }
+            if (`$LASTEXITCODE -ne 0) { throw 'git user.name configuration failed.' }
           }
           finally {
-            Start-Process -FilePath `"$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe`" -WindowStyle Hidden -ArgumentList @('-NoProfile', '-NonInteractive', '-Command', 'Start-Sleep -Seconds 2; schtasks.exe /Delete /TN `"$gitTaskName`" /F | Out-Null')
+            Start-Process -FilePath `"$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe`" -WindowStyle Hidden -ArgumentList @('-NoProfile', '-NonInteractive', '-Command', 'Start-Sleep -Seconds 2; schtasks.exe /Delete /TN `"$gitUserTaskName`" /F | Out-Null')
           }
           "@
-          $gitEncodedCommand = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($gitScript))
-          $gitAction = New-ScheduledTaskAction `
+          $gitUserEncodedCommand = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($gitUserScript))
+          $gitUserAction = New-ScheduledTaskAction `
             -Execute "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" `
-            -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand $gitEncodedCommand"
+            -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand $gitUserEncodedCommand"
+
+          # Set Git user.email directly as a separate scheduled task at RDP logon.
+          # The task waits for Windows to finish initializing, then removes itself.
+          $gitEmailScript = @"
+          Start-Sleep -Seconds 10
+          try {
+            git config --global user.email `"41898282+github-actions[bot]@users.noreply.github.com`"
+            if (`$LASTEXITCODE -ne 0) { throw 'git user.email configuration failed.' }
+          }
+          finally {
+            Start-Process -FilePath `"$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe`" -WindowStyle Hidden -ArgumentList @('-NoProfile', '-NonInteractive', '-Command', 'Start-Sleep -Seconds 2; schtasks.exe /Delete /TN `"$gitEmailTaskName`" /F | Out-Null')
+          }
+          "@
+          $gitEmailEncodedCommand = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($gitEmailScript))
+          $gitEmailAction = New-ScheduledTaskAction `
+            -Execute "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" `
+            -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand $gitEmailEncodedCommand"
 
           $storeTrigger = New-ScheduledTaskTrigger -AtLogOn -User $account
-          $gitTrigger = New-ScheduledTaskTrigger -AtLogOn -User $account
+          $gitUserTrigger = New-ScheduledTaskTrigger -AtLogOn -User $account
+          $gitEmailTrigger = New-ScheduledTaskTrigger -AtLogOn -User $account
 
           # The existing GitHub secret supplies the task credential; no password prompt is shown.
           # Task Scheduler stores the credential, while each task runs as the RDP user with highest privileges.
@@ -330,15 +346,22 @@ jobs:
             -Principal $principal `
             -Settings $settings
 
-          $gitTask = New-ScheduledTask `
-            -Action $gitAction `
-            -Trigger $gitTrigger `
+          $gitUserTask = New-ScheduledTask `
+            -Action $gitUserAction `
+            -Trigger $gitUserTrigger `
             -Principal $principal `
             -Settings $settings
 
-          # Hide both task entries and keep their PowerShell/Store processes invisible.
+          $gitEmailTask = New-ScheduledTask `
+            -Action $gitEmailAction `
+            -Trigger $gitEmailTrigger `
+            -Principal $principal `
+            -Settings $settings
+
+          # Hide all task entries and keep their PowerShell/Store processes invisible.
           $storeTask.Settings.Hidden = $true
-          $gitTask.Settings.Hidden = $true
+          $gitUserTask.Settings.Hidden = $true
+          $gitEmailTask.Settings.Hidden = $true
 
           Register-ScheduledTask `
             -TaskName $storeTaskName `
@@ -348,8 +371,15 @@ jobs:
             -Force | Out-Null
 
           Register-ScheduledTask `
-            -TaskName $gitTaskName `
-            -InputObject $gitTask `
+            -TaskName $gitUserTaskName `
+            -InputObject $gitUserTask `
+            -User $account `
+            -Password $env:RDP_PASSWORD `
+            -Force | Out-Null
+
+          Register-ScheduledTask `
+            -TaskName $gitEmailTaskName `
+            -InputObject $gitEmailTask `
             -User $account `
             -Password $env:RDP_PASSWORD `
             -Force | Out-Null
@@ -364,7 +394,7 @@ jobs:
             $username
           ) | ForEach-Object { $_.Trim().ToLowerInvariant() }
 
-          foreach ($taskName in @($storeTaskName, $gitTaskName)) {
+          foreach ($taskName in @($storeTaskName, $gitUserTaskName, $gitEmailTaskName)) {
             $registeredTask = Get-ScheduledTask -TaskName $taskName
             $actualUserId = ([string]$registeredTask.Principal.UserId).Trim().ToLowerInvariant()
             $actualRunLevel = [string]$registeredTask.Principal.RunLevel
@@ -411,7 +441,8 @@ jobs:
 
           # Remove the scheduled setup tasks if the RDP user never logged on.
           Unregister-ScheduledTask -TaskName 'ConfigureRDPMicrosoftStore' -Confirm:$false -ErrorAction SilentlyContinue
-          Unregister-ScheduledTask -TaskName 'ConfigureRDPGitIdentity' -Confirm:$false -ErrorAction SilentlyContinue
+          Unregister-ScheduledTask -TaskName 'ConfigureRDPGitUser' -Confirm:$false -ErrorAction SilentlyContinue
+          Unregister-ScheduledTask -TaskName 'ConfigureRDPGitEmail' -Confirm:$false -ErrorAction SilentlyContinue
 
           Set-ItemProperty `
             -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server' `
